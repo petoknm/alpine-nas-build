@@ -1,0 +1,8 @@
+.config
+build/
+rootfs/
+images/
+kernel/
+mnt_tmp/
+*.img
+*.img.zst

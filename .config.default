@@ -1,0 +1,24 @@
+# ==============================================================================
+# Alpine NAS Build Configuration (Zyxel NAS542 / NAS540 / NAS520)
+# ==============================================================================
+MODEL=nas542
+HOSTNAME=alpine-nas
+ALPINE_VERSION=v3.21
+ALPINE_MIRROR=https://dl-cdn.alpinelinux.org/alpine
+
+# Default root password (change on first login + run `lbu commit`)
+ROOT_PASSWORD=alpine-nas
+
+# Network (dhcp or static)
+ETH0_MODE=dhcp
+ETH0_IP=192.168.1.100
+ETH0_NETMASK=255.255.255.0
+GATEWAY=192.168.1.1
+NAMESERVER=1.1.1.1
+
+# Optional static MAC address for eth0 (leave empty to keep kernel/PFE default)
+ETH0_MAC=
+
+# Read-only USB + RAM OverlayFS + Alpine lbu persistence (yes / no)
+READONLY_OVERLAY=yes
+OVERLAY_TMPFS_SIZE=256M
