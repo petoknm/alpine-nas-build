@@ -1,0 +1,8 @@
+# Transmission daemon configuration (persisted on /mnt/raid/transmission)
+config_dir="/mnt/raid/transmission/config"
+download_dir="/mnt/raid/transmission/downloads"
+runas_user="transmission:transmission"
+logfile="syslog"
+
+# Allow LAN RPC/Web UI access (edit settings.json for auth/fine-grained rules)
+TRANSMISSION_OPTIONS="--encryption-preferred --allowed 127.0.0.1,192.168.*.*,10.*.*.*,172.16.*.* --no-auth"

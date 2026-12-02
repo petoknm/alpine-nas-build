@@ -1,0 +1,2 @@
+SYNCTHING_USER="syncthing"
+SYNCTHING_ARGS="--no-browser --no-restart --home=/mnt/raid/syncthing-config --log-format-timestamp="

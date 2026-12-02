@@ -1,0 +1,4 @@
+# Prometheus Transmission Exporter configuration
+TRANSMISSION_ADDR="http://127.0.0.1:9091"
+WEB_ADDR=":19091"
+WEB_PATH="/metrics"

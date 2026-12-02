@@ -1,0 +1,24 @@
+#!/sbin/openrc-run
+# Prometheus Transmission Exporter
+
+name=$RC_SVCNAME
+description="Prometheus exporter for Transmission metrics"
+supervisor=supervise-daemon
+command="/usr/local/sbin/transmission-exporter"
+command_args=""
+output_logger="logger -t '${RC_SVCNAME}' -p daemon.info"
+error_logger="logger -t '${RC_SVCNAME}' -p daemon.error"
+
+depend() {
+    need net
+    after transmission-daemon
+}
+
+start_pre() {
+    export TRANSMISSION_ADDR="${TRANSMISSION_ADDR:-http://127.0.0.1:9091}"
+    export WEB_ADDR="${WEB_ADDR:-:19091}"
+    export WEB_PATH="${WEB_PATH:-/metrics}"
+    [ -n "${TRANSMISSION_USERNAME:-}" ] && export TRANSMISSION_USERNAME
+    [ -n "${TRANSMISSION_PASSWORD:-}" ] && export TRANSMISSION_PASSWORD
+    return 0
+}
