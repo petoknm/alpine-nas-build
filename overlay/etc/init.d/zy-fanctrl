@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+# Zyxel NAS542 PWM fan control daemon (native i2cget + BusyBox devmem)
+
+description="Zyxel NAS542 PWM Fan Control Daemon"
+command="/usr/local/sbin/zy-fanctrl"
+command_args="daemon"
+command_background="yes"
+pidfile="/run/zy-fanctrl.pid"
+
+depend() {
+    need zy-hw-init
+    after localmount
+}

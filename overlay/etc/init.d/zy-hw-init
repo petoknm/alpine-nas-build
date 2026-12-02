@@ -1,0 +1,56 @@
+#!/sbin/openrc-run
+# Zyxel NAS542 (Comcerto 2000 / LS1024A) hardware initialization
+
+description="Initialize Zyxel NAS542 hardware (MCU watchdog, PFE network, RTC)"
+
+depend() {
+    need dev modules
+    before networking net
+}
+
+start() {
+    ebegin "Initializing Zyxel NAS542 hardware"
+
+    # Disarm MCU hardware watchdog
+    [ -e /proc/mcu_wdt ] && echo 1 > /proc/mcu_wdt 2>/dev/null || true
+
+    # Load optional user config
+    ETH0_MAC=""
+    [ -f /etc/zy-nas.conf ] && . /etc/zy-nas.conf
+
+    # Load Comcerto 2000 PFE network driver & NAND driver
+    if ! lsmod 2>/dev/null | grep -q '^pfe '; then
+        modprobe pfe lro_mode=1 tx_qos=0 2>/dev/null || true
+    fi
+    modprobe ls1024a_nand 2>/dev/null || true
+
+    # Wait briefly for PFE interfaces to appear
+    for i in 1 2 3 4 5; do
+        if ip link show wan0 >/dev/null 2>&1 || ip link show eth0 >/dev/null 2>&1; then
+            break
+        fi
+        sleep 1
+    done
+
+    # Rename PFE interfaces to standard Linux names (wan0 -> eth0, lan0 -> eth1)
+    if ip link show dev wan0 >/dev/null 2>&1; then
+        ip link set dev wan0 down 2>/dev/null || true
+        ip link set dev wan0 name eth0 2>/dev/null || true
+    fi
+    if ip link show dev lan0 >/dev/null 2>&1; then
+        ip link set dev lan0 down 2>/dev/null || true
+        ip link set dev lan0 name eth1 2>/dev/null || true
+    fi
+
+    # Apply static MAC address if configured
+    if [ -n "$ETH0_MAC" ] && ip link show dev eth0 >/dev/null 2>&1; then
+        ip link set dev eth0 address "$ETH0_MAC" 2>/dev/null || true
+    fi
+
+    # Sync system time from hardware RTC if available
+    if [ -c /dev/rtc0 ]; then
+        hwclock -s 2>/dev/null || true
+    fi
+
+    eend 0
+}

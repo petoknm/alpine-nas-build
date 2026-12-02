@@ -1,0 +1,119 @@
+#!/bin/sh
+# Zyxel NAS542 / NAS540 / NAS520 Hardware RTC utility (Holtek HT1382 on I2C bus 0, 0x68)
+# Native Alpine/BusyBox replacement for Zyxel's glibc rtcAccess binary.
+set -eu
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin"
+
+I2C_BUS="${ZY_RTC_BUS:-0}"
+I2C_ADDR="${ZY_RTC_ADDR:-0x68}"
+
+bcd2dec() {
+    local v=$(($1))
+    echo $(( ((v >> 4) & 0x0f) * 10 + (v & 0x0f) ))
+}
+
+dec2bcd() {
+    local v="${1#0}"
+    [ -z "$v" ] && v=0
+    printf '0x%02x' $(( ((v / 10) << 4) | (v % 10) ))
+}
+
+check_bus() {
+    if [ ! -c "/dev/i2c-${I2C_BUS}" ]; then
+        echo "zy-rtc: /dev/i2c-${I2C_BUS} not found" >&2
+        return 1
+    fi
+}
+
+read_rtc() {
+    check_bus || return 1
+    local r0 r1 r2 r3 r4 r6
+    r0=$(i2cget -y "$I2C_BUS" "$I2C_ADDR" 0x00) || return 1
+    r1=$(i2cget -y "$I2C_BUS" "$I2C_ADDR" 0x01) || return 1
+    r2=$(i2cget -y "$I2C_BUS" "$I2C_ADDR" 0x02) || return 1
+    r3=$(i2cget -y "$I2C_BUS" "$I2C_ADDR" 0x03) || return 1
+    r4=$(i2cget -y "$I2C_BUS" "$I2C_ADDR" 0x04) || return 1
+    r6=$(i2cget -y "$I2C_BUS" "$I2C_ADDR" 0x06) || return 1
+
+    RTC_HALT=$(( (r0 & 0x80) != 0 ))
+    RTC_SEC=$(bcd2dec $(( r0 & 0x7f )))
+    RTC_MIN=$(bcd2dec $(( r1 & 0x7f )))
+    RTC_HOUR=$(bcd2dec $(( r2 & 0x3f )))
+    RTC_DAY=$(bcd2dec $(( r3 & 0x3f )))
+    RTC_MON=$(bcd2dec $(( r4 & 0x1f )))
+    RTC_YEAR=$(bcd2dec $(( r6 & 0xff )))
+
+    if [ $(( (r4 >> 7) & 1 )) -eq 1 ]; then
+        RTC_YEAR=$(( RTC_YEAR + 1900 ))
+    else
+        RTC_YEAR=$(( RTC_YEAR + 2000 ))
+    fi
+}
+
+cmd_show() {
+    read_rtc || return 1
+    printf '%04d-%02d-%02d %02d:%02d:%02d UTC\n' \
+        "$RTC_YEAR" "$RTC_MON" "$RTC_DAY" "$RTC_HOUR" "$RTC_MIN" "$RTC_SEC"
+}
+
+cmd_rtctosys() {
+    read_rtc || return 1
+    if [ "$RTC_HALT" -eq 1 ]; then
+        echo "zy-rtc: RTC oscillator halted (battery lost?)" >&2
+        return 1
+    fi
+    if [ "$RTC_YEAR" -lt 2020 ] || [ "$RTC_YEAR" -gt 2099 ] || \
+       [ "$RTC_MON" -lt 1 ] || [ "$RTC_MON" -gt 12 ] || \
+       [ "$RTC_DAY" -lt 1 ] || [ "$RTC_DAY" -gt 31 ] || \
+       [ "$RTC_HOUR" -gt 23 ] || [ "$RTC_MIN" -gt 59 ] || [ "$RTC_SEC" -gt 59 ]; then
+        printf 'zy-rtc: ignoring invalid RTC time: %04d-%02d-%02d %02d:%02d:%02d\n' \
+            "$RTC_YEAR" "$RTC_MON" "$RTC_DAY" "$RTC_HOUR" "$RTC_MIN" "$RTC_SEC" >&2
+        return 1
+    fi
+    local ts
+    ts=$(printf '%04d-%02d-%02d %02d:%02d:%02d' \
+        "$RTC_YEAR" "$RTC_MON" "$RTC_DAY" "$RTC_HOUR" "$RTC_MIN" "$RTC_SEC")
+    date -u -s "$ts" >/dev/null
+}
+
+cmd_systortc() {
+    check_bus || return 1
+    local year mon day hour min sec
+    set -- $(date -u '+%Y %m %d %H %M %S')
+    year="$1"; mon="$2"; day="$3"; hour="$4"; min="$5"; sec="$6"
+
+    if [ "$year" -lt 2020 ] || [ "$year" -gt 2099 ]; then
+        echo "zy-rtc: refusing to write implausible system year ($year) to RTC" >&2
+        return 1
+    fi
+
+    # Unlock write-protect (ST1=0x00) and initialize HT1382 control registers
+    i2cset -y "$I2C_BUS" "$I2C_ADDR" 0x07 0x00
+    i2cset -y "$I2C_BUS" "$I2C_ADDR" 0x08 0x80
+    i2cset -y "$I2C_BUS" "$I2C_ADDR" 0x09 0xc0
+
+    local b_sec b_min b_hour b_day b_mon b_year
+    b_sec=$(dec2bcd "$sec")
+    b_min=$(dec2bcd "$min")
+    b_hour=$(printf '0x%02x' $(( $(dec2bcd "$hour") | 0x80 )))
+    b_day=$(dec2bcd "$day")
+    b_mon=$(dec2bcd "$mon")
+    b_year=$(dec2bcd "$(( year - 2000 ))")
+
+    i2cset -y "$I2C_BUS" "$I2C_ADDR" 0x00 "$b_sec"
+    i2cset -y "$I2C_BUS" "$I2C_ADDR" 0x01 "$b_min"
+    i2cset -y "$I2C_BUS" "$I2C_ADDR" 0x02 "$b_hour"
+    i2cset -y "$I2C_BUS" "$I2C_ADDR" 0x03 "$b_day"
+    i2cset -y "$I2C_BUS" "$I2C_ADDR" 0x04 "$b_mon"
+    i2cset -y "$I2C_BUS" "$I2C_ADDR" 0x06 "$b_year"
+}
+
+case "${1:-show}" in
+    show)     cmd_show ;;
+    rtctosys) cmd_rtctosys ;;
+    systortc) cmd_systortc ;;
+    *)
+        echo "Usage: $0 {show|rtctosys|systortc}" >&2
+        exit 1
+        ;;
+esac

@@ -1,0 +1,59 @@
+#!/sbin/openrc-run
+# Zyxel NAS542 Hardware RTC (Holtek HT1382: native /dev/rtc0 via rtc-ht1382, or I2C fallback)
+
+description="Sync system clock with Zyxel NAS542 HT1382 hardware RTC"
+extra_commands="save show"
+description_save="Save current UTC system time to the hardware RTC"
+description_show="Display current hardware RTC time"
+
+depend() {
+    provide clock
+    need dev
+    keyword -docker -podman -lxc -openvz -prefix -systemd-nspawn -uml -vserver -xenu
+}
+
+start() {
+    ebegin "Setting system clock from Zyxel HT1382 RTC"
+    if [ -c /dev/rtc0 ] && hwclock --hctosys --utc --noadjfile 2>/dev/null; then
+        eend 0
+        return 0
+    fi
+    if /usr/local/sbin/zy-rtc rtctosys 2>/dev/null; then
+        eend 0
+        return 0
+    fi
+    ewarn "HT1382 RTC unavailable or unset; falling back to swclock"
+    if ! swclock /var/lib/misc/openrc-shutdowntime 2>/dev/null; then
+        swclock --warn /sbin/openrc-run 2>/dev/null || true
+    fi
+    eend 0
+}
+
+stop() {
+    ebegin "Saving system clock to Zyxel HT1382 RTC"
+    if [ -c /dev/rtc0 ]; then
+        hwclock --systohc --utc --noadjfile 2>/dev/null || true
+    else
+        /usr/local/sbin/zy-rtc systortc 2>/dev/null || true
+    fi
+    swclock --save /var/lib/misc/openrc-shutdowntime 2>/dev/null || true
+    eend 0
+}
+
+save() {
+    ebegin "Saving system clock to Zyxel HT1382 RTC"
+    if [ -c /dev/rtc0 ]; then
+        hwclock --systohc --utc --noadjfile
+    else
+        /usr/local/sbin/zy-rtc systortc
+    fi
+    eend $?
+}
+
+show() {
+    if [ -c /dev/rtc0 ]; then
+        hwclock --show --utc --noadjfile
+    else
+        /usr/local/sbin/zy-rtc show
+    fi
+}

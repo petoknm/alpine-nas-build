@@ -1,0 +1,89 @@
+#!/bin/sh
+# Native Alpine/BusyBox fan controller for Zyxel NAS542 (LS1024A)
+# Uses standard i2cget (i2c-tools) + BusyBox devmem (replaces vendor mmiotool).
+
+LOWLOW_TEMP=40
+LOW_TEMP=42
+MAX_TEMP=45
+MAXMAX_TEMP=49
+
+REG_CTRL=0x90458028
+REG_DUTY=0x9045802C
+
+read_reg() {
+    devmem2 "$1" w 2>/dev/null | awk '/Value at address/ {print tolower($NF)}'
+}
+
+write_reg() {
+    devmem2 "$1" w "$2" >/dev/null 2>&1
+}
+
+fan_off() {
+    [ "$(read_reg $REG_CTRL)" != "0x0" ] && [ "$(read_reg $REG_CTRL)" != "0x00000000" ] && write_reg $REG_CTRL 0x00000000
+}
+
+fan_low() {
+    if [ "$(read_reg $REG_CTRL)" != "0x80001388" ] || [ "$(read_reg $REG_DUTY)" != "0xfa0" ] && [ "$(read_reg $REG_DUTY)" != "0x00000fa0" ]; then
+        write_reg $REG_CTRL 0x80001388
+        write_reg $REG_DUTY 0x00000FA0
+    fi
+}
+
+fan_standard() {
+    if [ "$(read_reg $REG_CTRL)" != "0x80001388" ] || [ "$(read_reg $REG_DUTY)" != "0xdac" ] && [ "$(read_reg $REG_DUTY)" != "0x00000dac" ]; then
+        write_reg $REG_CTRL 0x80001388
+        write_reg $REG_DUTY 0x00000DAC
+    fi
+}
+
+fan_high() {
+    if [ "$(read_reg $REG_CTRL)" != "0x80001388" ] || [ "$(read_reg $REG_DUTY)" != "0x7d0" ] && [ "$(read_reg $REG_DUTY)" != "0x000007d0" ]; then
+        write_reg $REG_CTRL 0x80001388
+        write_reg $REG_DUTY 0x000007D0
+    fi
+}
+
+fan_full() {
+    if [ "$(read_reg $REG_CTRL)" != "0x80001388" ] || [ "$(read_reg $REG_DUTY)" != "0x3e8" ] && [ "$(read_reg $REG_DUTY)" != "0x000003e8" ]; then
+        write_reg $REG_CTRL 0x80001388
+        write_reg $REG_DUTY 0x000003E8
+    fi
+}
+
+fan_auto() {
+    RAW=$(i2cget -y 0x0 0x0a 0x07 2>/dev/null) || return 0
+    CPU_TEMP=$((RAW))
+    if [ "$CPU_TEMP" -ge "$MAXMAX_TEMP" ]; then
+        fan_full
+    elif [ "$CPU_TEMP" -ge "$MAX_TEMP" ]; then
+        fan_high
+    elif [ "$CPU_TEMP" -ge "$LOW_TEMP" ]; then
+        fan_standard
+    elif [ "$CPU_TEMP" -ge "$LOWLOW_TEMP" ]; then
+        fan_low
+    else
+        fan_off
+    fi
+}
+
+case "${1:-auto}" in
+    auto)     fan_auto ;;
+    off)      fan_off ;;
+    low)      fan_low ;;
+    standard) fan_standard ;;
+    high)     fan_high ;;
+    full)     fan_full ;;
+    temp)
+        RAW=$(i2cget -y 0x0 0x0a 0x07 2>/dev/null) && echo "$((RAW)) C" || echo "N/A"
+        ;;
+    daemon)
+        while true; do
+            fan_auto
+            sleep 60
+        done
+        ;;
+    *)
+        echo "Usage: $0 {auto|daemon|off|low|standard|high|full|temp}"
+        exit 1
+        ;;
+esac
