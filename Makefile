@@ -12,7 +12,7 @@ IN_CONTAINER ?= 0
 -include .config
 MODEL              ?= nas542
 HOSTNAME           ?= alpine-nas
-ALPINE_VERSION     ?= v3.21
+ALPINE_VERSION     ?= v3.23
 ALPINE_MIRROR      ?= https://dl-cdn.alpinelinux.org/alpine
 ROOT_PASSWORD      ?= alpine-nas
 ETH0_MODE          ?= dhcp
@@ -164,6 +164,8 @@ $(R)/etc/alpine-release:
 		sgdisk \
 		smartmontools \
 		smartmontools-openrc \
+		syncthing \
+		syncthing-openrc \
 		transmission-daemon \
 		transmission-daemon-openrc \
 		transmission-remote \
@@ -171,16 +173,6 @@ $(R)/etc/alpine-release:
 		util-linux \
 		xfsprogs \
 		btrfs-progs
-
-	# Install Syncthing v2 from Alpine edge/community (compatible with index-v2 / config v52)
-	apk.static \
-		--arch armv7 \
-		-X "$(ALPINE_MIRROR)/$(ALPINE_VERSION)/main" \
-		-X "$(ALPINE_MIRROR)/$(ALPINE_VERSION)/community" \
-		-X "$(ALPINE_MIRROR)/edge/community" \
-		-U --allow-untrusted \
-		--root $(R) \
-		add "syncthing>=2" "syncthing-openrc>=2"
 
 	@echo "=== Configuring base Alpine system ==="
 	echo "$(HOSTNAME)" > $(R)/etc/hostname
