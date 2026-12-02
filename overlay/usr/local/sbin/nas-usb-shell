@@ -1,0 +1,36 @@
+#!/bin/sh
+# nas-usb-shell - Safely modify the read-only USB base filesystem (e.g. apk add/upgrade)
+# Usage:
+#   nas-usb-shell                (interactive shell inside /media/usb-root)
+#   nas-usb-shell apk upgrade    (run a single command inside /media/usb-root)
+set -eu
+
+USB_ROOT="/media/usb-root"
+
+if ! mountpoint -q "$USB_ROOT"; then
+    echo "ERROR: $USB_ROOT is not mounted (read-only OverlayFS is not active)." >&2
+    exit 1
+fi
+
+cleanup() {
+    echo "=== [nas-usb-shell] Syncing and remounting $USB_ROOT read-only ==="
+    umount -l "$USB_ROOT/dev" "$USB_ROOT/sys" "$USB_ROOT/proc" 2>/dev/null || true
+    sync
+    mount -o remount,ro "$USB_ROOT" 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
+
+echo "=== [nas-usb-shell] Remounting $USB_ROOT read-write ==="
+mount -o remount,rw "$USB_ROOT"
+mount --bind /proc "$USB_ROOT/proc"
+mount --bind /sys "$USB_ROOT/sys"
+mount --bind /dev "$USB_ROOT/dev"
+[ -f /etc/resolv.conf ] && cp -f /etc/resolv.conf "$USB_ROOT/etc/resolv.conf" 2>/dev/null || true
+
+if [ $# -gt 0 ]; then
+    chroot "$USB_ROOT" "$@"
+else
+    echo "=== You are now in a writable chroot on the USB base image. ==="
+    echo "=== Run 'apk add ...' or 'apk upgrade', then 'exit' to remount ro. ==="
+    chroot "$USB_ROOT" /bin/sh -l
+fi

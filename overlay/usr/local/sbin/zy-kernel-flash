@@ -1,0 +1,35 @@
+#!/bin/sh
+# Dual-slot NAND kernel flasher for Zyxel NAS542 (Comcerto 2000 / LS1024A)
+set -eu
+
+modprobe ls1024a_nand 2>/dev/null || true
+
+CURR_SLOT=1
+grep -q "curr_bootfrom=2" /proc/cmdline 2>/dev/null && CURR_SLOT=2
+
+if [ "$CURR_SLOT" = "2" ]; then
+    TARGET_SLOT=1
+    TARGET_NAME=kernel1
+    KRN_MTD=4
+else
+    TARGET_SLOT=2
+    TARGET_NAME=kernel2
+    KRN_MTD=6
+fi
+
+KRN_IMG="${1:-/boot/uImage}"
+if [ ! -f "$KRN_IMG" ]; then
+    echo "ERROR: Kernel image not found: $KRN_IMG" >&2
+    exit 1
+fi
+
+SIZE=$(stat -c '%s' "$KRN_IMG")
+if [ "$SIZE" -gt 10485760 ]; then
+    echo "ERROR: $KRN_IMG ($SIZE bytes) exceeds 10 MB NAND partition limit!" >&2
+    exit 1
+fi
+
+echo "Current slot: $CURR_SLOT -> Flashing $KRN_IMG ($SIZE bytes) to /dev/mtd$KRN_MTD ($TARGET_NAME)..."
+flash_erase "/dev/mtd$KRN_MTD" 0 0
+nandwrite -a -p "/dev/mtd$KRN_MTD" "$KRN_IMG"
+echo "Done. Update Barebox next_bootfrom=$TARGET_SLOT to boot the new slot."

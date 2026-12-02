@@ -1,0 +1,161 @@
+#!/bin/busybox sh
+# /etc/preinit - Static BusyBox PID 1 pre-init for Zyxel NAS542 (Alpine Linux)
+# Disarms MCU hardware watchdog, mounts read-only USB + RAM OverlayFS,
+# and applies Alpine lbu (.apkovl.tar.gz) persistence from TC_BOOT.
+
+BB="/bin/busybox"
+
+# If invoked from userspace (e.g. init 0 / init 6), pass straight through to BusyBox init
+if [ "$$" -ne 1 ]; then
+    exec $BB init "$@"
+fi
+
+# Mount essential kernel pseudo-filesystems
+$BB mount -t proc proc /proc 2>/dev/null || true
+$BB mount -t sysfs sysfs /sys 2>/dev/null || true
+$BB mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+
+# Disarm Comcerto MCU hardware watchdog immediately (prevents 60s hardware reset)
+WDT_PID=""
+if [ -e /proc/mcu_wdt ]; then
+    (
+        while true; do
+            echo 1 > /proc/mcu_wdt 2>/dev/null || true
+            $BB sleep 10
+        done
+    ) &
+    WDT_PID=$!
+fi
+
+stop_wdt_kicker() {
+    if [ -n "$WDT_PID" ]; then
+        $BB kill -9 "$WDT_PID" 2>/dev/null || true
+        $BB wait "$WDT_PID" 2>/dev/null || true
+        WDT_PID=""
+    fi
+    [ -e /proc/mcu_wdt ] && echo 1 > /proc/mcu_wdt 2>/dev/null || true
+}
+
+# Set system clock early (from HT1382 hardware RTC if available, else newest rootfs mtime)
+# so OpenRC does not emit clock skew warnings before zy-rtc/chronyd run.
+init_clock() {
+    local root="${1:-/}"
+    local now_year max_ts ts f
+    now_year=$($BB date -u +%Y 2>/dev/null || echo 1970)
+    if [ "$now_year" -ge 2020 ]; then
+        return 0
+    fi
+    if [ -x "$root/usr/local/sbin/zy-rtc" ] && [ -c /dev/i2c-0 ]; then
+        if "$root/usr/local/sbin/zy-rtc" rtctosys >/dev/null 2>&1; then
+            return 0
+        fi
+    fi
+    if [ "$now_year" -lt 2020 ]; then
+        max_ts=0
+        for f in "$root/var/lib/misc/openrc-shutdowntime" "$root/etc/nas-overlay.conf" "$root/etc/conf.d" "$root/etc/alpine-release"; do
+            if [ -e "$f" ]; then
+                ts=$($BB stat -c %Y "$f" 2>/dev/null || echo 0)
+                [ "$ts" -gt "$max_ts" ] && max_ts="$ts"
+            fi
+        done
+        if [ "$max_ts" -gt 0 ]; then
+            $BB date -u -s "@$((max_ts + 60))" >/dev/null 2>&1 || true
+        fi
+    fi
+}
+
+# Load overlay configuration
+READONLY_OVERLAY="yes"
+OVERLAY_TMPFS_SIZE="256M"
+[ -f /etc/nas-overlay.conf ] && . /etc/nas-overlay.conf
+
+if [ "$READONLY_OVERLAY" = "yes" ]; then
+    echo "=== [preinit] Booting Read-Only USB + RAM OverlayFS (Alpine lbu) ===" > /dev/console 2>/dev/null || true
+
+    $BB mount -t tmpfs -o mode=0755 tmpfs /run 2>/dev/null || true
+
+    # Load OverlayFS kernel module (CONFIG_OVERLAY_FS=m on ls1024a-6.18.x)
+    KVER=$($BB uname -r)
+    $BB modprobe overlay 2>/dev/null || \
+        $BB insmod "/lib/modules/${KVER}/kernel/fs/overlayfs/overlay.ko" 2>/dev/null || true
+
+    if $BB grep -qw overlay /proc/filesystems 2>/dev/null; then
+        $BB mkdir -p /run/boot-mnt /run/overlay /run/newroot
+
+        # Mount TC_BOOT read-only to check for Alpine lbu apkovl archive
+        BOOT_DEV=""
+        for i in 1 2 3 4 5; do
+            BOOT_DEV=$($BB findfs LABEL=TC_BOOT 2>/dev/null || true)
+            [ -n "$BOOT_DEV" ] && [ -b "$BOOT_DEV" ] && break
+            $BB sleep 1
+        done
+
+        BOOT_MOUNTED=0
+        if [ -n "$BOOT_DEV" ] && [ -b "$BOOT_DEV" ]; then
+            if $BB mount -t vfat -o ro,noatime,umask=0022 "$BOOT_DEV" /run/boot-mnt 2>/dev/null; then
+                BOOT_MOUNTED=1
+            fi
+        fi
+
+        # Create writable RAM upperdir/workdir
+        if $BB mount -t tmpfs -o "size=${OVERLAY_TMPFS_SIZE},mode=0755" tmpfs /run/overlay 2>/dev/null; then
+            $BB mkdir -p /run/overlay/upper /run/overlay/work
+
+            # Restore Alpine lbu apkovl.tar.gz if present on TC_BOOT
+            if [ "$BOOT_MOUNTED" -eq 1 ]; then
+                HOST_NAME=$($BB cat /etc/hostname 2>/dev/null || echo "alpine-nas")
+                APKOVL=""
+                if [ -f "/run/boot-mnt/${HOST_NAME}.apkovl.tar.gz" ]; then
+                    APKOVL="/run/boot-mnt/${HOST_NAME}.apkovl.tar.gz"
+                else
+                    for f in /run/boot-mnt/*.apkovl.tar.gz; do
+                        [ -f "$f" ] && APKOVL="$f" && break
+                    done
+                fi
+                if [ -n "$APKOVL" ]; then
+                    echo "=== [preinit] Applying lbu overlay: $APKOVL ===" > /dev/console 2>/dev/null || true
+                    $BB tar -xzpf "$APKOVL" -C /run/overlay/upper 2>/dev/null || \
+                        echo "=== [preinit] WARNING: Failed to extract $APKOVL ===" > /dev/console 2>/dev/null || true
+                fi
+            fi
+
+            # Keep USB root strictly read-only
+            $BB mount -o remount,ro / 2>/dev/null || true
+
+            # Mount OverlayFS combining read-only USB base + writable RAM upper
+            if $BB mount -t overlay overlay -o lowerdir=/,upperdir=/run/overlay/upper,workdir=/run/overlay/work /run/newroot 2>/dev/null; then
+                $BB mkdir -p /run/newroot/media/usb-root /run/newroot/media/boot /run/newroot/proc /run/newroot/sys /run/newroot/dev
+
+                if [ "$BOOT_MOUNTED" -eq 1 ]; then
+                    $BB mount -o move /run/boot-mnt /run/newroot/media/boot 2>/dev/null || true
+                fi
+                $BB mount -o move /proc /run/newroot/proc 2>/dev/null || true
+                $BB mount -o move /sys /run/newroot/sys 2>/dev/null || true
+                $BB mount -o move /dev /run/newroot/dev 2>/dev/null || true
+                $BB mount -o rprivate / 2>/dev/null || true
+
+                cd /run/newroot
+                if $BB pivot_root . media/usb-root; then
+                    echo "=== [preinit] Pivoted into Read-Only USB + RAM OverlayFS! Starting Alpine init ===" > /dev/console 2>/dev/null || true
+                    init_clock "."
+                    stop_wdt_kicker
+                    exec $BB chroot . /bin/busybox init "$@"
+                else
+                    echo "=== [preinit] ERROR: pivot_root failed, falling back to rw USB ===" > /dev/console 2>/dev/null || true
+                fi
+            else
+                echo "=== [preinit] ERROR: OverlayFS mount failed, falling back to rw USB ===" > /dev/console 2>/dev/null || true
+            fi
+        fi
+        [ "$BOOT_MOUNTED" -eq 1 ] && $BB umount /run/boot-mnt 2>/dev/null || true
+    else
+        echo "=== [preinit] WARNING: overlayfs not available in kernel, falling back to rw USB ===" > /dev/console 2>/dev/null || true
+    fi
+fi
+
+# Fallback / standard read-write USB boot
+echo "=== [preinit] Mounting USB root read-write and starting Alpine init ===" > /dev/console 2>/dev/null || true
+$BB mount -o remount,rw / 2>/dev/null || true
+init_clock "/"
+stop_wdt_kicker
+exec $BB init "$@"
