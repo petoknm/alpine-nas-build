@@ -27,9 +27,9 @@ DISK               ?=
 IMG                ?=
 ZSTD_LEVEL         ?= 9
 
-KERNEL_VER   ?= 6.18.66-20261201
+KERNEL_VER   ?= 7.3.7-20261203
 KERNEL_ZIP   := linux-image-$(KERNEL_VER)-nas5xx-armhf.zip
-KERNEL_URL   := https://github.com/petoknm/debian-nas-build/releases/download/debian-nas-20261030/$(KERNEL_ZIP)
+KERNEL_URL   ?= https://github.com/petoknm/alpine-nas-build/releases/download/alpine-nas-20261203/$(KERNEL_ZIP)
 
 CONTAINER    ?= $(shell if docker info >/dev/null 2>&1; then which docker; else which podman 2>/dev/null; fi)
 SUDO         ?= $(if $(shell $(CONTAINER) info >/dev/null 2>&1 && echo ok),,sudo)
@@ -68,7 +68,7 @@ DOCKER_CMD = $(SUDO) $(CONTAINER) run --rm $(if $(shell test -t 0 && echo 1),-it
 all: builder-image prep       ## Full build from scratch (bootstrap + kernel + USB image)
 full: builder-image prep      ## Alias for all
 bootstrap: builder-image prep ## Stage 1: Bootstrap Alpine armv7 rootfs
-kernel: builder-image prep    ## Stage 2: Deploy Linux 6.18 kernel modules, uImage & overlay
+kernel: builder-image prep    ## Stage 2: Deploy Linux 7.3 kernel modules, uImage & overlay
 image: diskimage              ## Alias for diskimage
 diskimage: builder-image prep ## Stage 3: Build hybrid MBR/GPT bootable USB image
 
