@@ -12,7 +12,7 @@ IN_CONTAINER ?= 0
 -include .config
 MODEL              ?= nas542
 HOSTNAME           ?= alpine-nas
-ALPINE_VERSION     ?= v3.23
+ALPINE_VERSION     ?= v3.24
 ALPINE_MIRROR      ?= https://dl-cdn.alpinelinux.org/alpine
 ROOT_PASSWORD      ?= alpine-nas
 ETH0_MODE          ?= dhcp

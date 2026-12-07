@@ -3,7 +3,7 @@
 # ==============================================================================
 MODEL=nas542
 HOSTNAME=alpine-nas
-ALPINE_VERSION=v3.23
+ALPINE_VERSION=v3.24
 ALPINE_MIRROR=https://dl-cdn.alpinelinux.org/alpine
 
 # Default root password (change on first login + run `lbu commit`)
