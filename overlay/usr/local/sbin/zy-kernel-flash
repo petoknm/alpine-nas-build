@@ -18,6 +18,21 @@ else
 fi
 
 KRN_IMG="${1:-/boot/uImage}"
+MOUNTED_BOOT=0
+cleanup() {
+    if [ "$MOUNTED_BOOT" -eq 1 ]; then
+        umount /media/boot 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT
+
+# Auto-mount /media/boot temporarily if using default /boot/uImage and TC_BOOT is unmounted
+if [ "$#" -eq 0 ] && [ ! -f "$KRN_IMG" ] && ! mountpoint -q /media/boot; then
+    if mount /media/boot 2>/dev/null; then
+        MOUNTED_BOOT=1
+    fi
+fi
+
 if [ ! -f "$KRN_IMG" ]; then
     echo "ERROR: Kernel image not found: $KRN_IMG" >&2
     exit 1

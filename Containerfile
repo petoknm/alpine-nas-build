@@ -21,6 +21,7 @@ RUN apk add --no-cache \
     python3 \
     rsync \
     sfdisk \
+    squashfs-tools \
     tar \
     unzip \
     util-linux \

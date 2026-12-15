@@ -14,6 +14,12 @@ start() {
     # Disarm MCU hardware watchdog
     [ -e /proc/mcu_wdt ] && echo 1 > /proc/mcu_wdt 2>/dev/null || true
 
+    # Disable USB autosuspend/runtime PM to prevent USB flash/hub dropouts
+    [ -w /sys/module/usbcore/parameters/autosuspend ] && echo -1 > /sys/module/usbcore/parameters/autosuspend 2>/dev/null || true
+    for p in /sys/bus/usb/devices/*/power/control; do
+        [ -w "$p" ] && echo on > "$p" 2>/dev/null || true
+    done
+
     # Load optional user config
     ETH0_MAC=""
     [ -f /etc/zy-nas.conf ] && . /etc/zy-nas.conf

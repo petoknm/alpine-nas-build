@@ -1,0 +1,24 @@
+#!/sbin/openrc-run
+# Hardware watchdog daemon for Zyxel NAS542 (LS1024A /dev/watchdog)
+
+description="Zyxel NAS542 Hardware Watchdog Daemon"
+command="/sbin/watchdog"
+command_args="-F -t 15 -T 60 /dev/watchdog"
+command_background="yes"
+pidfile="/run/zy-watchdog.pid"
+
+depend() {
+    need dev zy-hw-init
+    after localmount
+}
+
+start_pre() {
+    if [ ! -c /dev/watchdog ]; then
+        if [ -c /dev/watchdog0 ]; then
+            command_args="-F -t 15 -T 60 /dev/watchdog0"
+        else
+            ewarn "No /dev/watchdog device found; skipping hardware watchdog"
+            return 1
+        fi
+    fi
+}

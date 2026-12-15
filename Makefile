@@ -22,6 +22,8 @@ GATEWAY            ?= 192.168.1.1
 NAMESERVER         ?= 1.1.1.1
 ETH0_MAC           ?=
 READONLY_OVERLAY   ?= yes
+ROOTFS_TORAM       ?= yes
+SQUASHFS_COMP      ?= gzip
 OVERLAY_TMPFS_SIZE ?= 256M
 DISK               ?=
 IMG                ?=
@@ -280,17 +282,21 @@ kernel: bootstrap
 	# Copy overlay files
 	cp -a overlay/etc/* $(R)/etc/
 	cp -a overlay/usr/local/sbin/* $(R)/usr/local/sbin/
-	chmod +x $(R)/etc/preinit $(R)/etc/init.d/zy-hw-init $(R)/etc/init.d/zy-fanctrl $(R)/etc/init.d/zy-rtc $(R)/etc/init.d/transmission-exporter $(R)/usr/local/sbin/*
+	chmod +x $(R)/etc/preinit $(R)/etc/init.d/zy-hw-init $(R)/etc/init.d/zy-fanctrl $(R)/etc/init.d/zy-rtc $(R)/etc/init.d/zy-watchdog $(R)/etc/init.d/transmission-exporter $(R)/usr/local/sbin/*
 
 	# Generate runtime config files from .config
-	printf 'READONLY_OVERLAY="%s"\nOVERLAY_TMPFS_SIZE="%s"\n' "$(READONLY_OVERLAY)" "$(OVERLAY_TMPFS_SIZE)" > $(R)/etc/nas-overlay.conf
+	printf 'READONLY_OVERLAY="%s"\nROOTFS_TORAM="%s"\nOVERLAY_TMPFS_SIZE="%s"\n' "$(READONLY_OVERLAY)" "$(ROOTFS_TORAM)" "$(OVERLAY_TMPFS_SIZE)" > $(R)/etc/nas-overlay.conf
 	printf 'ETH0_MAC="%s"\n' "$(ETH0_MAC)" > $(R)/etc/zy-nas.conf
 
 	# Load Comcerto 2000 drivers at boot
 	printf 'ls1024a_nand\npfe\n' > $(R)/etc/modules
 
-	# fstab: mount TC_BOOT read-only at /media/boot (lbu remounts rw on commit)
-	printf 'LABEL=TC_BOOT\t/media/boot\tvfat\tro,noatime,umask=0022,nofail\t0 0\n' > $(R)/etc/fstab
+	# fstab: TC_BOOT is mounted on-demand by lbu/zy-kernel-flash when ROOTFS_TORAM=yes
+	if [ "$(ROOTFS_TORAM)" = "yes" ]; then \
+		printf 'LABEL=TC_BOOT\t/media/boot\tvfat\tnoauto,ro,noatime,umask=0022,nofail\t0 0\n' > $(R)/etc/fstab; \
+	else \
+		printf 'LABEL=TC_BOOT\t/media/boot\tvfat\tro,noatime,umask=0022,nofail\t0 0\n' > $(R)/etc/fstab; \
+	fi
 	printf 'tmpfs\t\t/tmp\t\ttmpfs\tdefaults,nosuid,nodev\t\t0 0\n' >> $(R)/etc/fstab
 
 	# Symlink /boot -> media/boot so /boot/uImage and /media/boot are identical
@@ -304,6 +310,7 @@ kernel: bootstrap
 	chroot $(R) rc-update add zy-rtc boot
 	chroot $(R) rc-update add zy-hw-init boot
 	chroot $(R) rc-update add zy-fanctrl default
+	chroot $(R) rc-update add zy-watchdog default
 	chroot $(R) rc-update add transmission-daemon default
 	chroot $(R) rc-update add transmission-exporter default
 
@@ -321,8 +328,18 @@ diskimage: kernel
 	IMG="images/alpine-nas-$(ALPINE_VERSION)-$$(date +%y.%j)-armv7.img"
 	rm -f "$$IMG" "$${IMG}.zst"
 
-	# Calculate compact rootfs size (+128 MB headroom for future apk upgrades via nas-usb-shell)
-	ROOT_M=$$(( $$(du -sk $(R) | cut -f1) / 1024 + 128 ))
+	SQFS=""
+	if [ "$(ROOTFS_TORAM)" = "yes" ]; then \
+		SQFS="build/rootfs.sqfs"; \
+		mkdir -p build; \
+		echo "Packing SquashFS rootfs (comp=$(SQUASHFS_COMP))..."; \
+		mksquashfs $(R) "$$SQFS" -comp "$(SQUASHFS_COMP)" -noappend -no-exports -quiet; \
+		echo "SquashFS size: $$(ls -lh "$$SQFS" | awk '{print $$5}')"; \
+		ROOT_M=$$(( $$(du -sk "$$SQFS" | cut -f1) / 1024 + 32 )); \
+	else \
+		# Calculate compact rootfs size (+128 MB headroom for future apk upgrades via nas-usb-shell)
+		ROOT_M=$$(( $$(du -sk $(R) | cut -f1) / 1024 + 128 )); \
+	fi
 	dd if=/dev/zero of="$$IMG" bs=1M count=1 seek=$$(( 97 + ROOT_M + 16 )) status=none
 
 	# Hybrid MBR/GPT with exact PARTUUID expected by Barebox on NAS542
@@ -344,7 +361,23 @@ diskimage: kernel
 	mkdir -p mnt_tmp/media/boot
 	mount -t vfat "$$BDEV" mnt_tmp/media/boot
 
-	rsync -aHAX --exclude='/media/boot/*' $(R)/ mnt_tmp/
+	if [ "$(ROOTFS_TORAM)" = "yes" ]; then \
+		# Populate minimal ext4 preinit bootstrap + /rootfs.sqfs (copied to RAM and unmounted at boot)
+		KREL=$$(ls -1 $(R)/lib/modules | head -n1); \
+		mkdir -p mnt_tmp/bin mnt_tmp/sbin mnt_tmp/etc mnt_tmp/lib \
+			"mnt_tmp/lib/modules/$$KREL/kernel/fs/overlayfs" \
+			mnt_tmp/proc mnt_tmp/sys mnt_tmp/dev mnt_tmp/run mnt_tmp/media/usb-root; \
+		cp -a $(R)/bin/busybox mnt_tmp/bin/busybox; \
+		ln -sf busybox mnt_tmp/bin/sh; \
+		cp -a $(R)/lib/ld-musl-*.so.1 $(R)/lib/libc.musl-*.so.1 mnt_tmp/lib/; \
+		cp -a "$(R)/lib/modules/$$KREL/kernel/fs/overlayfs/overlay.ko" "mnt_tmp/lib/modules/$$KREL/kernel/fs/overlayfs/"; \
+		cp -a $(R)/etc/preinit $(R)/etc/nas-overlay.conf $(R)/etc/hostname mnt_tmp/etc/; \
+		ln -sf /etc/preinit mnt_tmp/sbin/init; \
+		cp -p "$$SQFS" mnt_tmp/rootfs.sqfs; \
+		rm -f "$$SQFS"; \
+	else \
+		rsync -aHAX --exclude='/media/boot/*' $(R)/ mnt_tmp/; \
+	fi
 	rsync -rtLv --modify-window=1 $(BOOTDIR)/ mnt_tmp/media/boot/
 
 	sync

@@ -19,6 +19,8 @@ NAMESERVER=1.1.1.1
 # Optional static MAC address for eth0 (leave empty to keep kernel/PFE default)
 ETH0_MAC=
 
-# Read-only USB + RAM OverlayFS + Alpine lbu persistence (yes / no)
+# Read-only Copy-to-RAM SquashFS + RAM OverlayFS + Alpine lbu persistence
 READONLY_OVERLAY=yes
+ROOTFS_TORAM=yes
+SQUASHFS_COMP=gzip
 OVERLAY_TMPFS_SIZE=256M

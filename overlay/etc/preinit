@@ -1,7 +1,8 @@
 #!/bin/busybox sh
 # /etc/preinit - Static BusyBox PID 1 pre-init for Zyxel NAS542 (Alpine Linux)
-# Disarms MCU hardware watchdog, mounts read-only USB + RAM OverlayFS,
-# and applies Alpine lbu (.apkovl.tar.gz) persistence from TC_BOOT.
+# Disarms MCU hardware watchdog, disables USB autosuspend, boots Copy-to-RAM
+# SquashFS (or fallback Read-Only USB) + RAM OverlayFS, and applies Alpine lbu
+# (.apkovl.tar.gz) persistence from TC_BOOT.
 
 BB="/bin/busybox"
 
@@ -36,6 +37,16 @@ stop_wdt_kicker() {
     [ -e /proc/mcu_wdt ] && echo 1 > /proc/mcu_wdt 2>/dev/null || true
 }
 
+# Disable USB autosuspend/runtime PM so USB flash drives and hubs never drop out
+disable_usb_autosuspend() {
+    if [ -w /sys/module/usbcore/parameters/autosuspend ]; then
+        echo -1 > /sys/module/usbcore/parameters/autosuspend 2>/dev/null || true
+    fi
+    for p in /sys/bus/usb/devices/*/power/control; do
+        [ -w "$p" ] && echo on > "$p" 2>/dev/null || true
+    done
+}
+
 # Set system clock early (from HT1382 hardware RTC if available, else newest rootfs mtime)
 # so OpenRC does not emit clock skew warnings before zy-rtc/chronyd run.
 init_clock() {
@@ -45,9 +56,11 @@ init_clock() {
     if [ "$now_year" -ge 2020 ]; then
         return 0
     fi
-    if [ -x "$root/usr/local/sbin/zy-rtc" ] && [ -c /dev/i2c-0 ]; then
-        if "$root/usr/local/sbin/zy-rtc" rtctosys >/dev/null 2>&1; then
-            return 0
+    if [ -x "$root/usr/local/sbin/zy-rtc" ] && [ -c "$root/dev/i2c-0" ]; then
+        if [ "$root" = "/" ]; then
+            "$root/usr/local/sbin/zy-rtc" rtctosys >/dev/null 2>&1 && return 0
+        else
+            $BB chroot "$root" /usr/local/sbin/zy-rtc rtctosys >/dev/null 2>&1 && return 0
         fi
     fi
     if [ "$now_year" -lt 2020 ]; then
@@ -64,17 +77,41 @@ init_clock() {
     fi
 }
 
+# Mount TC_BOOT read-only, extract Alpine lbu *.apkovl.tar.gz into target upperdir
+apply_apkovl() {
+    local upper_dir="$1"
+    local boot_mnt="$2"
+    local host_name apkovl f
+    if [ -n "$boot_mnt" ] && [ -d "$boot_mnt" ]; then
+        host_name=$($BB cat /etc/hostname 2>/dev/null || echo "alpine-nas")
+        apkovl=""
+        if [ -f "${boot_mnt}/${host_name}.apkovl.tar.gz" ]; then
+            apkovl="${boot_mnt}/${host_name}.apkovl.tar.gz"
+        else
+            for f in "${boot_mnt}"/*.apkovl.tar.gz; do
+                [ -f "$f" ] && apkovl="$f" && break
+            done
+        fi
+        if [ -n "$apkovl" ]; then
+            echo "=== [preinit] Applying lbu overlay: $apkovl ===" > /dev/console 2>/dev/null || true
+            $BB tar -xzpf "$apkovl" -C "$upper_dir" 2>/dev/null || \
+                echo "=== [preinit] WARNING: Failed to extract $apkovl ===" > /dev/console 2>/dev/null || true
+        fi
+    fi
+}
+
+disable_usb_autosuspend
+
 # Load overlay configuration
 READONLY_OVERLAY="yes"
+ROOTFS_TORAM="yes"
 OVERLAY_TMPFS_SIZE="256M"
 [ -f /etc/nas-overlay.conf ] && . /etc/nas-overlay.conf
 
 if [ "$READONLY_OVERLAY" = "yes" ]; then
-    echo "=== [preinit] Booting Read-Only USB + RAM OverlayFS (Alpine lbu) ===" > /dev/console 2>/dev/null || true
-
     $BB mount -t tmpfs -o mode=0755 tmpfs /run 2>/dev/null || true
 
-    # Load OverlayFS kernel module (CONFIG_OVERLAY_FS=m on ls1024a-6.18.x)
+    # Load OverlayFS kernel module
     KVER=$($BB uname -r)
     $BB modprobe overlay 2>/dev/null || \
         $BB insmod "/lib/modules/${KVER}/kernel/fs/overlayfs/overlay.ko" 2>/dev/null || true
@@ -82,7 +119,7 @@ if [ "$READONLY_OVERLAY" = "yes" ]; then
     if $BB grep -qw overlay /proc/filesystems 2>/dev/null; then
         $BB mkdir -p /run/boot-mnt /run/overlay /run/newroot
 
-        # Mount TC_BOOT read-only to check for Alpine lbu apkovl archive
+        # Locate and mount TC_BOOT read-only to check for Alpine lbu apkovl archive
         BOOT_DEV=""
         for i in 1 2 3 4 5; do
             BOOT_DEV=$($BB findfs LABEL=TC_BOOT 2>/dev/null || true)
@@ -97,32 +134,69 @@ if [ "$READONLY_OVERLAY" = "yes" ]; then
             fi
         fi
 
-        # Create writable RAM upperdir/workdir
+        # ------------------------------------------------------------------
+        # Mode 1: Copy-to-RAM SquashFS + RAM OverlayFS (unmounts USB after boot)
+        # ------------------------------------------------------------------
+        if [ "$ROOTFS_TORAM" = "yes" ] && [ -f /rootfs.sqfs ]; then
+            echo "=== [preinit] Copying rootfs.sqfs to RAM (Copy-to-RAM SquashFS + OverlayFS) ===" > /dev/console 2>/dev/null || true
+            $BB mkdir -p /run/lower
+
+            if $BB cp /rootfs.sqfs /run/rootfs.sqfs 2>/dev/null && \
+               $BB mount -t squashfs -o loop,ro /run/rootfs.sqfs /run/lower 2>/dev/null && \
+               $BB mount -t tmpfs -o "size=${OVERLAY_TMPFS_SIZE},mode=0755" tmpfs /run/overlay 2>/dev/null; then
+                $BB mkdir -p /run/overlay/upper /run/overlay/work
+
+                if [ "$BOOT_MOUNTED" -eq 1 ]; then
+                    apply_apkovl /run/overlay/upper /run/boot-mnt
+                    # Unmount TC_BOOT immediately so zero USB partitions stay mounted at runtime
+                    $BB umount /run/boot-mnt 2>/dev/null || true
+                    BOOT_MOUNTED=0
+                fi
+
+                if $BB mount -t overlay overlay -o lowerdir=/run/lower,upperdir=/run/overlay/upper,workdir=/run/overlay/work /run/newroot 2>/dev/null; then
+                    $BB mkdir -p /run/newroot/media/usb-root /run/newroot/media/boot /run/newroot/proc /run/newroot/sys /run/newroot/dev
+
+                    $BB mount -o rprivate / 2>/dev/null || true
+                    $BB mount -o move /proc /run/newroot/proc 2>/dev/null || true
+                    $BB mount -o move /sys /run/newroot/sys 2>/dev/null || true
+                    $BB mount -o move /dev /run/newroot/dev 2>/dev/null || true
+
+                    cd /run/newroot
+                    if $BB pivot_root . media/usb-root; then
+                        echo "=== [preinit] Pivoted into RAM SquashFS + OverlayFS! Unmounting USB root ===" > /dev/console 2>/dev/null || true
+                        init_clock "."
+                        stop_wdt_kicker
+                        # Detach USB rootfs completely (OverlayFS keeps RAM lower/upper pinned in kernel)
+                        $BB umount -l media/usb-root 2>/dev/null || true
+                        exec $BB chroot . /bin/busybox init "$@"
+                    else
+                        echo "=== [preinit] ERROR: pivot_root failed (toram) ===" > /dev/console 2>/dev/null || true
+                    fi
+                else
+                    echo "=== [preinit] ERROR: OverlayFS mount failed (toram) ===" > /dev/console 2>/dev/null || true
+                fi
+            else
+                echo "=== [preinit] ERROR: Failed to copy/mount rootfs.sqfs in RAM ===" > /dev/console 2>/dev/null || true
+                $BB umount /run/overlay 2>/dev/null || true
+                $BB umount /run/lower 2>/dev/null || true
+                $BB rm -f /run/rootfs.sqfs 2>/dev/null || true
+            fi
+        fi
+
+        # ------------------------------------------------------------------
+        # Mode 2: Live Read-Only USB + RAM OverlayFS (fallback / ROOTFS_TORAM=no)
+        # ------------------------------------------------------------------
+        echo "=== [preinit] Booting Read-Only USB + RAM OverlayFS (Alpine lbu) ===" > /dev/console 2>/dev/null || true
         if $BB mount -t tmpfs -o "size=${OVERLAY_TMPFS_SIZE},mode=0755" tmpfs /run/overlay 2>/dev/null; then
             $BB mkdir -p /run/overlay/upper /run/overlay/work
 
-            # Restore Alpine lbu apkovl.tar.gz if present on TC_BOOT
             if [ "$BOOT_MOUNTED" -eq 1 ]; then
-                HOST_NAME=$($BB cat /etc/hostname 2>/dev/null || echo "alpine-nas")
-                APKOVL=""
-                if [ -f "/run/boot-mnt/${HOST_NAME}.apkovl.tar.gz" ]; then
-                    APKOVL="/run/boot-mnt/${HOST_NAME}.apkovl.tar.gz"
-                else
-                    for f in /run/boot-mnt/*.apkovl.tar.gz; do
-                        [ -f "$f" ] && APKOVL="$f" && break
-                    done
-                fi
-                if [ -n "$APKOVL" ]; then
-                    echo "=== [preinit] Applying lbu overlay: $APKOVL ===" > /dev/console 2>/dev/null || true
-                    $BB tar -xzpf "$APKOVL" -C /run/overlay/upper 2>/dev/null || \
-                        echo "=== [preinit] WARNING: Failed to extract $APKOVL ===" > /dev/console 2>/dev/null || true
-                fi
+                apply_apkovl /run/overlay/upper /run/boot-mnt
             fi
 
             # Keep USB root strictly read-only
             $BB mount -o remount,ro / 2>/dev/null || true
 
-            # Mount OverlayFS combining read-only USB base + writable RAM upper
             if $BB mount -t overlay overlay -o lowerdir=/,upperdir=/run/overlay/upper,workdir=/run/overlay/work /run/newroot 2>/dev/null; then
                 $BB mkdir -p /run/newroot/media/usb-root /run/newroot/media/boot /run/newroot/proc /run/newroot/sys /run/newroot/dev
 
