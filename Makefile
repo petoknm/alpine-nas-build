@@ -32,6 +32,7 @@ ZSTD_LEVEL         ?= 9
 KERNEL_VER   ?= 7.3.7-20261219
 KERNEL_ZIP   := linux-image-$(KERNEL_VER)-nas5xx-armhf.zip
 KERNEL_URL   ?= https://github.com/petoknm/alpine-nas-build/releases/download/alpine-nas-20261203/$(KERNEL_ZIP)
+TRANSMISSION_APK ?= $(shell ls -v ../transmission/apk-armv7/transmission-daemon-*.apk 2>/dev/null | tail -n1)
 
 CONTAINER    ?= $(shell if docker info >/dev/null 2>&1; then which docker; else which podman 2>/dev/null; fi)
 SUDO         ?= $(if $(shell $(CONTAINER) info >/dev/null 2>&1 && echo ok),,sudo)
@@ -59,6 +60,13 @@ kernel/$(KERNEL_ZIP):
 	fi
 
 prep: .config kernel/$(KERNEL_ZIP)
+	@if [ -n "$(TRANSMISSION_APK)" ] && [ -f "$(TRANSMISSION_APK)" ]; then \
+		mkdir -p build; \
+		cp -p "$(TRANSMISSION_APK)" build/transmission-daemon-custom.apk; \
+		echo "Staged custom Transmission APK: $(TRANSMISSION_APK)"; \
+	else \
+		rm -f build/transmission-daemon-custom.apk; \
+	fi
 
 builder-image:
 	@if [ -n "$(FORCE)" ] || ! $(CONTAINER) image inspect $(BUILDER_IMG) >/dev/null 2>&1; then \
@@ -177,6 +185,11 @@ $(R)/etc/alpine-release:
 		util-linux \
 		xfsprogs \
 		btrfs-progs
+
+	if [ -f build/transmission-daemon-custom.apk ]; then \
+		echo "=== Installing custom Transmission APK ==="; \
+		apk.static --arch armv7 --allow-untrusted --root $(R) add build/transmission-daemon-custom.apk; \
+	fi
 
 	@echo "=== Configuring base Alpine system ==="
 	echo "$(HOSTNAME)" > $(R)/etc/hostname
@@ -383,7 +396,6 @@ diskimage: kernel
 		cp -a $(R)/etc/preinit $(R)/etc/nas-overlay.conf $(R)/etc/hostname mnt_tmp/etc/; \
 		ln -sf /etc/preinit mnt_tmp/sbin/init; \
 		cp -p "$$SQFS" mnt_tmp/rootfs.sqfs; \
-		rm -f "$$SQFS"; \
 	else \
 		rsync -aHAX --exclude='/media/boot/*' $(R)/ mnt_tmp/; \
 	fi
