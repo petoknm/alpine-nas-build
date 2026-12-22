@@ -29,7 +29,7 @@ DISK               ?=
 IMG                ?=
 ZSTD_LEVEL         ?= 9
 
-KERNEL_VER   ?= 7.3.7-20261203
+KERNEL_VER   ?= 7.3.7-20261219
 KERNEL_ZIP   := linux-image-$(KERNEL_VER)-nas5xx-armhf.zip
 KERNEL_URL   ?= https://github.com/petoknm/alpine-nas-build/releases/download/alpine-nas-20261203/$(KERNEL_ZIP)
 
@@ -140,6 +140,8 @@ $(R)/etc/alpine-release:
 		chrony \
 		curl \
 		devmem2 \
+		dhcpcd \
+		dhcpcd-openrc \
 		dosfstools \
 		e2fsprogs \
 		e2fsprogs-extra \
@@ -187,8 +189,12 @@ $(R)/etc/alpine-release:
 		printf 'auto lo\niface lo inet loopback\n\nauto eth0\niface eth0 inet static\n\taddress %s\n\tnetmask %s\n\tgateway %s\n' \
 			"$(ETH0_IP)" "$(ETH0_NETMASK)" "$(GATEWAY)" > $(R)/etc/network/interfaces; \
 	else \
-		printf 'auto lo\niface lo inet loopback\n\nauto eth0\niface eth0 inet dhcp\n\thostname %s\n' \
-			"$(HOSTNAME)" > $(R)/etc/network/interfaces; \
+		printf 'auto lo\niface lo inet loopback\n' > $(R)/etc/network/interfaces; \
+		sed -i \
+			-e 's/^#hostname$$/hostname/' \
+			-e 's/^#clientid$$/clientid/' \
+			-e 's/^duid$$/#duid/' \
+			$(R)/etc/dhcpcd.conf; \
 	fi
 
 	# Enable serial console on ttyS0
@@ -219,6 +225,9 @@ $(R)/etc/alpine-release:
 	chroot $(R) rc-update add bootmisc boot
 	chroot $(R) rc-update add syslog boot
 	chroot $(R) rc-update add networking boot
+	if [ "$(ETH0_MODE)" != "static" ]; then \
+		chroot $(R) rc-update add dhcpcd boot; \
+	fi
 
 	chroot $(R) rc-update add chronyd default
 	chroot $(R) rc-update add sshd default
