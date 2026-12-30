@@ -29,9 +29,9 @@ DISK               ?=
 IMG                ?=
 ZSTD_LEVEL         ?= 9
 
-KERNEL_VER   ?= 7.3.7-20261219
+KERNEL_VER   ?= 7.3.11-20261230
 KERNEL_ZIP   := linux-image-$(KERNEL_VER)-nas5xx-armhf.zip
-KERNEL_URL   ?= https://github.com/petoknm/alpine-nas-build/releases/download/alpine-nas-20261203/$(KERNEL_ZIP)
+KERNEL_URL   ?= https://github.com/petoknm/alpine-nas-build/releases/download/alpine-nas-20261230/$(KERNEL_ZIP)
 TRANSMISSION_APK ?= $(shell ls -v ../transmission/apk-armv7/transmission-daemon-*.apk 2>/dev/null | tail -n1)
 
 CONTAINER    ?= $(shell if docker info >/dev/null 2>&1; then which docker; else which podman 2>/dev/null; fi)
